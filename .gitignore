@@ -34,3 +34,10 @@ cert9.db
 *-report.csv
 *-report.md
 last-*.json
+
+# Native Python environments and builds
+.venv/
+venv/
+build/
+dist/
+*.lock.tmp

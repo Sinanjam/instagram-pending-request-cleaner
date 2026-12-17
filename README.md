@@ -1,5 +1,7 @@
 # Instagram Pending Request Cleaner
 
+**Windows:** Native Python setup is experimental; see [Windows setup and Codex workflow](docs/windows.md). The main guide below uses Linux/Nix.
+
 **English** | [Türkçe](README.tr.md)
 
 A beginner-friendly, local tool for checking and withdrawing **follow requests you sent** on Instagram. It reads your **own Instagram data export**. It can inspect requests without changing anything; withdrawing one requires deliberate authorization.
@@ -53,7 +55,7 @@ cd instagram-pending-request-cleaner
 
 Replace `OWNER` with the GitHub repository owner. A private repository requires access. Nix may download/build dependencies the first time.
 
-**Supported environment:** graphical Linux; `x86_64-linux` has been built/tested. `aarch64-linux` is defined but not verified on native ARM hardware. Firefox supports Wayland/X11; Hyprland is optional. Windows and macOS are not packaged or tested here. No global `pip install` is needed.
+**Supported environment:** graphical Linux; `x86_64-linux` has been built/tested. `aarch64-linux` is defined but not verified on native ARM hardware. Firefox supports Wayland/X11; Hyprland is optional. Windows has an experimental native Python setup; macOS has not been tested. No global `pip install` is needed.
 
 ## Step 2 — Download your Instagram data
 
