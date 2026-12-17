@@ -1,5 +1,7 @@
 # Instagram Bekleyen İstek Temizleyici
 
+**Windows:** Deneysel yerel Python kurulumu için [Windows ve Codex kılavuzuna](docs/windows.md) bak. Aşağıdaki ana kılavuz Linux/Nix içindir.
+
 **Türkçe** | [English](README.md)
 
 Hiç yazılım bilmeyen biri için anlatım: Instagram'da daha önce insanlara **takip isteği gönderdin**. Bazıları hâlâ **Requested / İstek Gönderildi** durumunda. Bu program **kendi Instagram veri arşivini** okuyarak bu istekleri inceler. Sen açıkça onay verirsen, yalnız güvenle doğrulayabildiği istekleri iptal etmeyi dener.
@@ -53,7 +55,7 @@ cd instagram-pending-request-cleaner
 
 `OWNER` yerine GitHub depo sahibini yaz. Depo private ise erişim izni gerekir. İlk çalıştırmada Nix bazı dosyaları indirip derleyebilir.
 
-**Desteklenen sistemler:** Grafik arayüzlü Linux; `x86_64-linux` test edildi. `aarch64-linux` tanımlı ama gerçek ARM cihazda doğrulanmadı. Firefox ile Wayland/X11 desteklenir; Hyprland şart değil. Windows/macOS sürümleri paketlenmedi/test edilmedi. Global `pip install` gerekmez.
+**Desteklenen sistemler:** Grafik arayüzlü Linux; `x86_64-linux` test edildi. `aarch64-linux` tanımlı ama gerçek ARM cihazda doğrulanmadı. Firefox ile Wayland/X11 desteklenir; Hyprland şart değil. Windows için deneysel yerel Python kurulumu var; macOS doğrulanmadı. Global `pip install` gerekmez.
 
 ## Adım 2 — Instagram veri arşivini indir
 

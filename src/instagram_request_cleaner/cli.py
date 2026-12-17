@@ -14,7 +14,6 @@ from collections import Counter
 import hashlib
 import io
 import json
-import fcntl
 import os
 import random
 import re
@@ -28,10 +27,14 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
 
+from .platform_support import acquire_run_lock, sync_directory, browser_paths
+
 APP_NAME = "instagram-request-cleaner"
 
 
 def default_state_dir() -> Path:
+    if os.name == "nt":
+        return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / APP_NAME
     root = os.environ.get("XDG_STATE_HOME")
     return (Path(root).expanduser() if root else Path.home() / ".local" / "state") / APP_NAME
 
@@ -366,9 +369,7 @@ def save_progress(source_hash: str, processed: dict[str, str]) -> None:
         import os
         os.fsync(stream.fileno())
     tmp.replace(PROGRESS_PATH)
-    dirfd = os.open(PROGRESS_PATH.parent, os.O_DIRECTORY)
-    try: os.fsync(dirfd)
-    finally: os.close(dirfd)
+    sync_directory(PROGRESS_PATH.parent)
 
 
 
@@ -397,9 +398,7 @@ def save_deferred(source_hash: str, deferred: dict[str, dict]) -> None:
         import os
         os.fsync(stream.fileno())
     temp.replace(DEFERRED_PATH)
-    dirfd = os.open(DEFERRED_PATH.parent, os.O_DIRECTORY)
-    try: os.fsync(dirfd)
-    finally: os.close(dirfd)
+    sync_directory(DEFERRED_PATH.parent)
 
 
 def validate_state_integrity(source_hash: str, usernames: set[str]) -> None:
@@ -464,11 +463,7 @@ def atomic_write_json(path: Path, value) -> None:
         stream.flush()
         os.fsync(stream.fileno())
     temp.replace(path)
-    directory = os.open(path.parent, os.O_DIRECTORY)
-    try:
-        os.fsync(directory)
-    finally:
-        os.close(directory)
+    sync_directory(path.parent)
 
 
 def atomic_write_text(path: Path, value: str) -> None:
@@ -480,11 +475,7 @@ def atomic_write_text(path: Path, value: str) -> None:
         stream.flush()
         os.fsync(stream.fileno())
     temp.replace(path)
-    directory = os.open(path.parent, os.O_DIRECTORY)
-    try:
-        os.fsync(directory)
-    finally:
-        os.close(directory)
+    sync_directory(path.parent)
 
 
 def load_deferred_review(source_hash: str, usernames: set[str]) -> dict[str, dict]:
@@ -1683,8 +1674,17 @@ def ambiguity_stop_reason(attempts: list[bool]) -> str | None:
     return None
 
 
-def _proc_identity(pid: int) -> tuple[int, int, str] | None:
+def _proc_identity(pid: int) -> tuple[int, int | float, str] | None:
     """Read (ppid, starttime, command) without signalling any process."""
+    if os.name == "nt":
+        import psutil
+        try:
+            process = psutil.Process(pid)
+            return process.ppid(), process.create_time(), process.name()
+        except psutil.NoSuchProcess:
+            return None
+        except psutil.Error as exc:
+            raise RuntimeError("Cannot verify Windows process identity.") from exc
     try:
         raw = Path(f"/proc/{int(pid)}/stat").read_text(encoding="utf-8")
         end = raw.rfind(")")
@@ -1695,7 +1695,7 @@ def _proc_identity(pid: int) -> tuple[int, int, str] | None:
         return None
 
 
-def capture_owned_driver_processes(driver) -> set[tuple[int, int]]:
+def capture_owned_driver_processes(driver) -> set[tuple[int, int | float]]:
     """Snapshot only this WebDriver's geckodriver/Firefox process tree."""
     roots = set()
     service_process = getattr(getattr(driver, "service", None), "process", None)
@@ -1706,6 +1706,18 @@ def capture_owned_driver_processes(driver) -> set[tuple[int, int]]:
             roots.add(value)
     if not roots:
         raise RuntimeError("WebDriver/Firefox süreç kimlikleri alınamadı; oturum güvenle yenilenemez.")
+
+    if os.name == "nt":
+        import psutil
+        try:
+            identities = set()
+            for pid in roots:
+                process = psutil.Process(pid)
+                for owned_process in [process, *process.children(recursive=True)]:
+                    identities.add((owned_process.pid, owned_process.create_time()))
+            return identities
+        except psutil.Error as exc:
+            raise RuntimeError("Cannot verify Windows WebDriver process tree.") from exc
 
     records = {}
     try:
@@ -1730,7 +1742,7 @@ def capture_owned_driver_processes(driver) -> set[tuple[int, int]]:
     return identities
 
 
-def owned_process_is_alive(identity: tuple[int, int]) -> bool:
+def owned_process_is_alive(identity: tuple[int, int | float]) -> bool:
     pid, starttime = identity
     current = _proc_identity(pid)
     return bool(current and current[1] == starttime)
@@ -1753,14 +1765,14 @@ def close_driver_and_verify(driver, timeout: float = 12.0) -> None:
         time.sleep(0.1)
 
 
-def selenium_firefox_service(service_class, gecko: str):
+def selenium_firefox_service(service_class, gecko: str | None):
     """Give only the WebDriver-owned Firefox a stable Wayland app_id/class."""
     service_env = os.environ.copy()
     service_env["MOZ_APP_REMOTINGNAME"] = SELENIUM_FIREFOX_APP_ID
     return service_class(executable_path=gecko, env=service_env)
 
 
-def start_verified_driver(webdriver, options, service_class, gecko: str,
+def start_verified_driver(webdriver, options, service_class, gecko: str | None,
                           expected_account: str):
     """Create a fresh profile-backed session and reverify the signed-in owner."""
     driver = webdriver.Firefox(
@@ -1888,10 +1900,9 @@ def run_deferred_mode(args, users: list[str], digest: str, processed: dict[str, 
     from selenium.webdriver.firefox.options import Options
     from selenium.webdriver.firefox.service import Service
 
-    firefox = shutil.which("firefox")
-    gecko = shutil.which("geckodriver")
-    if not firefox or not gecko:
-        print("HATA: Firefox/Geckodriver bulunamadı. Betiği Nix ortamında çalıştır.",
+    firefox, gecko = browser_paths(shutil.which)
+    if not firefox or (not gecko and os.name != "nt"):
+        print("HATA: Firefox/Geckodriver bulunamadı. Firefox kurulumunu kontrol et; Linux için Nix ortamını kullan.",
               file=sys.stderr)
         return EXIT_DATA_ERROR
     PROFILE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -1899,19 +1910,10 @@ def run_deferred_mode(args, users: list[str], digest: str, processed: dict[str, 
     options.binary_location = firefox
     options.add_argument("-profile")
     options.add_argument(str(PROFILE_DIR.resolve()))
-    lock_handle = None
     driver = None
     result_code = EXIT_OK
     reviewed_now = cancelled_now = resolved_now = 0
     try:
-        LOCK_PATH.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        lock_handle = LOCK_PATH.open("a", encoding="utf-8")
-        try:
-            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise RuntimeError(
-                "Başka bir temizleme/inceleme süreci çalışıyor; deferred modu başlatılmadı."
-            ) from exc
         driver = start_verified_driver(webdriver, options, Service, gecko, args.account)
         print(f"Deferred mode: active account verified as @{args.account}.")
         for index, name in enumerate(queue, 1):
@@ -2010,11 +2012,6 @@ def run_deferred_mode(args, users: list[str], digest: str, processed: dict[str, 
             except RuntimeError as exc:
                 print(f"GÜVENLİK DURUŞU: {exc}", file=sys.stderr)
                 result_code = EXIT_SAFETY_STOP
-        if lock_handle is not None:
-            try:
-                fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
-            finally:
-                lock_handle.close()
     summary = write_deferred_reports(digest, deferred, reviews)
     print(f"Deferred turu: incelenen={reviewed_now}, iptal={cancelled_now}, "
           f"bekleyen_yok={resolved_now}, kalan={summary['deferred_total']}, "
@@ -2051,7 +2048,7 @@ def main() -> int:
                         help="Instagram export ZIP, JSON file, or extracted export directory")
     parser.add_argument("--account", help="Expected signed-in Instagram username")
     parser.add_argument("--state-dir", type=Path, default=default_state_dir(),
-                        help="Writable state directory (default: XDG_STATE_HOME/instagram-request-cleaner)")
+                        help="Writable state directory (default: platform-specific local state directory)")
     parser.add_argument("--profile-dir", type=Path,
                         help="Dedicated Firefox profile directory (default: STATE_DIR/firefox-profile)")
     parser.add_argument("--dry-run", action="store_true",
@@ -2141,6 +2138,23 @@ def main() -> int:
         print(f"HATA: {exc}", file=sys.stderr)
         return 2
 
+    # Acquire before reading mutable state and hold through the final write.
+    # Read-only status/preview can still be used to monitor a running process.
+    if browser_mode or args.defer_user or deferred_modes:
+        try:
+            lock = acquire_run_lock(LOCK_PATH)
+        except BlockingIOError:
+            print("Another cleaner is running; stopped without changing data.", file=sys.stderr)
+            return EXIT_SAFETY_STOP
+        except OSError as exc:
+            print(f"Cannot acquire run lock: {exc}", file=sys.stderr)
+            return EXIT_DATA_ERROR
+        with lock:
+            return run_with_state(args, users, digest, deadline, deferred_modes)
+    return run_with_state(args, users, digest, deadline, deferred_modes)
+
+
+def run_with_state(args, users, digest, deadline, deferred_modes) -> int:
     STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     usernames = {u.casefold() for u in users}
     if args.apply or deferred_modes:
@@ -2230,10 +2244,9 @@ def main() -> int:
     from selenium.webdriver.firefox.options import Options
     from selenium.webdriver.firefox.service import Service
 
-    firefox = shutil.which("firefox")
-    gecko = shutil.which("geckodriver")
-    if not firefox or not gecko:
-        print("HATA: Firefox/Geckodriver bulunamadı. Betiği Nix ortamında çalıştır.", file=sys.stderr)
+    firefox, gecko = browser_paths(shutil.which)
+    if not firefox or (not gecko and os.name != "nt"):
+        print("HATA: Firefox/Geckodriver bulunamadı. Firefox kurulumunu kontrol et; Linux için Nix ortamını kullan.", file=sys.stderr)
         return 2
     PROFILE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     options = Options()
@@ -2241,20 +2254,12 @@ def main() -> int:
     options.add_argument("-profile")
     options.add_argument(str(PROFILE_DIR.resolve()))
     driver = None
-    lock_handle = None
     completed_now, skipped_now, failures, unverified_now = 0, 0, 0, 0
     inaccessible_now, consecutive_inaccessible = 0, 0
     ambiguity_attempts: list[bool] = []
     safety_stop = False
     transient_failure = False
     try:
-        if args.non_interactive:
-            LOCK_PATH.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            lock_handle = LOCK_PATH.open("a", encoding="utf-8")
-            try:
-                fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise RuntimeError("Başka bir istek temizleme süreci zaten çalışıyor; güvenli şekilde duruldu.")
         driver = start_verified_driver(webdriver, options, Service, gecko, args.account)
         print(f"Active account verified as @{args.account}.")
         if args.inspect_user or args.reconcile_user:
@@ -2440,10 +2445,8 @@ def main() -> int:
             except Exception as exc:
                 print(f"FIREFOX KAPATMA HATASI: {type(exc).__name__}: {exc}", file=sys.stderr)
                 traceback.print_exc(file=sys.stderr)
-                transient_failure = True
+                safety_stop = True
                 failures += 1
-        if lock_handle:
-            lock_handle.close()
     print(
         f"\nBu tur: iptal={completed_now}, artık beklemiyor={skipped_now}, "
         f"belirsiz={unverified_now}, erişilemeyen={inaccessible_now}, hata={failures}"
