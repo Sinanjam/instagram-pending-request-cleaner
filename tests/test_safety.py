@@ -97,6 +97,31 @@ def fake_selenium_modules(driver_factory=lambda **_: FakeLiveDriver()):
 
 
 class SafetyTests(unittest.TestCase):
+    def test_follow_back_is_read_only_evidence_on_target_profile(self):
+        for label in ("Sen de onu takip et", "Follow Back"):
+            header = FakeElement("example_owner\n" + label, controls=[FakeElement(label)])
+            driver = FakeDriver(header=header)
+            with patch.object(app, "guard_session") as guard, \
+                 patch.object(app, "is_unavailable_profile_page", return_value=False):
+                self.assertEqual(app.wait_profile_state(
+                    driver, timeout=0, expected_user="example_owner"), "follow")
+                guard.assert_called_once_with(driver)
+            self.assertFalse(app.is_requested(app.normalize(label)))
+            self.assertFalse(app.is_follow(app.normalize(label)))
+
+    def test_follow_back_rejects_conflicts_redirects_and_dialogs(self):
+        button = FakeElement("Follow Back")
+        header = FakeElement("example_owner", controls=[button])
+        for driver in (
+            FakeDriver(header=header, current_url="https://www.instagram.com/other/"),
+            FakeDriver(header=FakeElement("other", controls=[button])),
+            FakeDriver(header=header, dialogs=[FakeElement()]),
+            FakeDriver(header=FakeElement("example_owner", controls=[button, button])),
+            FakeDriver(header=FakeElement("example_owner", controls=[button, FakeElement("Requested")])),
+            FakeDriver(header=FakeElement("example_owner", controls=[FakeElement("Follow Back later")])),
+        ):
+            self.assertFalse(app.verified_follow_back(driver, "example_owner"))
+
     def test_archive_resolves_known_size_and_digest(self):
         payload = json.dumps({"relationships_follow_requests_sent": [
             {"string_list_data": [{"value": "example_user_1"}]},

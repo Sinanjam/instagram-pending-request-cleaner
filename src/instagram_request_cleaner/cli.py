@@ -1343,6 +1343,35 @@ def is_unavailable_profile_page(driver, name: str) -> bool:
     )
 
 
+def verified_follow_back(driver, expected_user: str) -> bool:
+    """Read-only evidence on a fresh target page. Never a click selector."""
+    from selenium.webdriver.common.by import By
+
+    target = expected_user.casefold()
+    url = driver.current_url
+    if not url.startswith("https://") or username_from_instagram_url(url) != target:
+        return False
+    if any(e.is_displayed() for e in driver.find_elements(
+            By.XPATH, "//*[@role='dialog' or @aria-modal='true']")):
+        return False
+    headers = [e for e in driver.find_elements(By.XPATH, "//main//header") if e.is_displayed()]
+    if len(headers) != 1 or target not in {
+            line.strip().casefold() for line in headers[0].text.splitlines()}:
+        return False
+    matches = []
+    for button in headers[0].find_elements(By.XPATH, ".//button | .//*[@role='button']"):
+        if not button.is_displayed():
+            continue
+        label = element_label(button)
+        if is_requested(label) or is_following(label) or is_follow(label):
+            return False
+        if label in {"sen de onu takip et", "follow back"}:
+            matches.append(button)
+    return (len(matches) == 1 and matches[0].is_enabled()
+            and matches[0].get_attribute("aria-disabled") != "true"
+            and driver.current_url == url)
+
+
 def wait_profile_state(driver, timeout: float = 20.0, screenshot_on_fail: bool = True, expected_user: str | None = None) -> str:
     from selenium.webdriver.support.ui import WebDriverWait
     def recognized(d):
@@ -1353,6 +1382,9 @@ def wait_profile_state(driver, timeout: float = 20.0, screenshot_on_fail: bool =
                 "İstek iptali denenmedi; hesap erişilemiyor veya kullanıcı adı değişmiş olabilir."
             )
         state = profile_state(d)
+        if state == "unknown" and expected_user and verified_follow_back(d, expected_user):
+            guard_session(d)
+            return "follow"
         return state if state != "unknown" else False
     try:
         return WebDriverWait(driver, timeout, poll_frequency=0.5).until(recognized)
